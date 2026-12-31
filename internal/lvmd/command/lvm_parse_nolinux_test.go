@@ -215,3 +215,21 @@ func TestMibToLPs(t *testing.T) {
 		}
 	}
 }
+
+func TestMklvPhysicalVolumes(t *testing.T) {
+	got, err := mklvPhysicalVolumes([]string{"hdisk3", "/dev/hdisk4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "hdisk3" || got[1] != "hdisk4" {
+		t.Errorf("got %q", got)
+	}
+	if got, err := mklvPhysicalVolumes(nil); err != nil || len(got) != 0 {
+		t.Errorf("no PVs: got %q, %v", got, err)
+	}
+	for _, pv := range []string{"@fast", "", "/dev/", "/dev/mapper/x"} {
+		if _, err := mklvPhysicalVolumes([]string{pv}); err == nil {
+			t.Errorf("%q was accepted", pv)
+		}
+	}
+}

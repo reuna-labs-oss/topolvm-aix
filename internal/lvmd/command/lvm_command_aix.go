@@ -14,9 +14,11 @@
 package command
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -31,23 +33,52 @@ func SetLVMPath(_ string) {}
 // SetLVMCommandPrefix is a no-op on AIX.
 func SetLVMCommandPrefix(_ []string) {}
 
+// aixReadCommands are the commands that only read LVM state. As on Linux, they
+// are stopped when their context ends, and the others, which change LVM state,
+// are not: killing mklv or extendlv halfway can leave the ODM and the VGDA
+// inconsistent.
+var aixReadCommands = map[string]bool{
+	"/usr/sbin/lsvg": true,
+	"/usr/sbin/lslv": true,
+}
+
+// aixReadCommandWaitDelay bounds how long to wait for the output of a read
+// command to close after its context ended.
+const aixReadCommandWaitDelay = 10 * time.Second
+
 // runAIXCommand runs the given AIX command and returns its stdout.
 // stderr is captured and included in errors.
 func runAIXCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	log.FromContext(ctx).V(verbosityLVMStateNoUpdate).Info("invoking AIX command", "cmd", name, "args", args)
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = os.Environ()
-	out, err := cmd.Output()
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			return nil, &aixCmdErr{
-				cmd:    name,
-				args:   args,
-				err:    err,
-				stderr: ee.Stderr,
-			}
+	logger := log.FromContext(ctx)
+	logger.V(verbosityLVMStateNoUpdate).Info("invoking AIX command", "cmd", name, "args", args)
+
+	var cmd *exec.Cmd
+	read := aixReadCommands[name]
+	if read {
+		cmd = exec.CommandContext(ctx, name, args...)
+		cmd.WaitDelay = aixReadCommandWaitDelay
+	} else {
+		if err := ctx.Err(); err != nil {
+			return nil, &aixCmdErr{cmd: name, args: args, err: err}
 		}
-		return nil, &aixCmdErr{cmd: name, args: args, err: err}
+		cmd = exec.Command(name, args...)
 	}
-	return out, nil
+	cmd.Env = os.Environ()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Start()
+	if err == nil {
+		if !read {
+			done := make(chan struct{})
+			defer close(done)
+			go warnWhileRunning(logger, cmd, lvmCommandWarningThreshold, done)
+		}
+		err = cmd.Wait()
+	}
+	if err != nil {
+		return nil, &aixCmdErr{cmd: name, args: args, err: err, stderr: stderr.Bytes()}
+	}
+	return stdout.Bytes(), nil
 }

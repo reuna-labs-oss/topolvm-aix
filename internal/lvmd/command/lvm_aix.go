@@ -8,7 +8,7 @@
 //     the LV label.  uidToAIXName() derives the short name.
 //
 //   - Thin pools do not exist on AIX.  FindPool/CreatePool/ListPools return
-//     errors or empty results.  CreateVolume on a thin pool panics.
+//     errors or empty results.  CreateVolume on a thin pool fails.
 //
 //   - Sizes are rounded up to whole physical partitions.
 //
@@ -212,9 +212,15 @@ func (vg *VolumeGroup) convertLV(l lv) *LogicalVolume {
 
 // CreateVolume creates a logical volume on AIX.
 // name is the TopoLVM UID; we derive the AIX LV name from it.
-func (vg *VolumeGroup) CreateVolume(ctx context.Context, name string, size uint64, tags []string, stripe uint, stripeSize string, lvcreateOptions []string) error {
+// physicalVolumes restricts allocation to the given PVs.
+func (vg *VolumeGroup) CreateVolume(ctx context.Context, name string, size uint64, tags []string, stripe uint, stripeSize string,
+	lvcreateOptions []string, physicalVolumes []string) error {
 	if size%uint64(topolvm.MinimumSectorSize) != 0 {
 		return ErrNoMultipleOfSectorSize
+	}
+	pvs, err := mklvPhysicalVolumes(physicalVolumes)
+	if err != nil {
+		return err
 	}
 
 	// Derive the AIX name (≤15 chars).
@@ -230,13 +236,14 @@ func (vg *VolumeGroup) CreateVolume(ctx context.Context, name string, size uint6
 		lpCount = 1
 	}
 
-	// Build mklv arguments: mklv [-C y [-S size]] [-L label] -y <name> <vg> <lps>
+	// Build mklv arguments: mklv [-C y [-S size]] [-L label] -y <name> <vg> <lps> [pv...]
 	// We store the TopoLVM UID in the label with -L.
 	// Label must fit in 127 chars (UUID is 36 chars — fine).
 	label := name // the TopoLVM UID
 	args := []string{"-y", aixName, "-L", label}
 	args = append(args, mklvFlags(stripe, stripeSize, lvcreateOptions)...)
 	args = append(args, vg.Name(), fmt.Sprintf("%d", lpCount))
+	args = append(args, pvs...)
 
 	if _, err := runAIXCommand(ctx, cmdMklv, args...); err != nil {
 		return fmt.Errorf("mklv: %w", err)
@@ -375,8 +382,8 @@ func (t *ThinPool) FindVolume(_ context.Context, _ string) (*LogicalVolume, erro
 	return nil, ErrNotFound
 }
 
-// CreateVolume panics on AIX (should never be called after validation).
-func (t *ThinPool) CreateVolume(_ context.Context, _ string, _ uint64, _ []string, _ uint, _ string, _ []string) error {
+// CreateVolume returns an error on AIX (should never be called after validation).
+func (t *ThinPool) CreateVolume(_ context.Context, _ string, _ uint64, _ []string, _ uint, _ string, _ []string, _ []string) error {
 	return errors.New("thin pools are not supported on AIX")
 }
 

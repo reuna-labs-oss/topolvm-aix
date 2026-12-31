@@ -42,8 +42,15 @@ import (
 
 var nodeLogger = ctrl.Log.WithName("driver").WithName("node")
 
+// NodeServerSettings is used to configure the node server.
+type NodeServerSettings struct {
+	// VolumeHealth makes the node server report the volume condition in
+	// NodeGetVolumeStats and advertise the VOLUME_CONDITION capability.
+	VolumeHealth bool
+}
+
 // NewNodeServer returns a new NodeServer for AIX.
-func NewNodeServer(nodeName string, vgServiceClient proto.VGServiceClient, lvServiceClient proto.LVServiceClient, mgr manager.Manager) (csi.NodeServer, error) {
+func NewNodeServer(nodeName string, vgServiceClient proto.VGServiceClient, lvServiceClient proto.LVServiceClient, mgr manager.Manager, settings NodeServerSettings) (csi.NodeServer, error) {
 	lvService, err := k8s.NewLogicalVolumeService(mgr)
 	if err != nil {
 		return nil, err
@@ -55,6 +62,7 @@ func NewNodeServer(nodeName string, vgServiceClient proto.VGServiceClient, lvSer
 			client:       vgServiceClient,
 			lvService:    lvServiceClient,
 			k8sLVService: lvService,
+			volumeHealth: settings.VolumeHealth,
 		},
 	}, nil
 }
@@ -106,6 +114,7 @@ type nodeServerNoLocked struct {
 	client       proto.VGServiceClient
 	lvService    proto.LVServiceClient
 	k8sLVService *k8s.LogicalVolumeService
+	volumeHealth bool
 }
 
 // ─── NodePublishVolume ────────────────────────────────────────────────────────
@@ -468,6 +477,11 @@ func (s *nodeServerNoLocked) NodeGetVolumeStats(ctx context.Context, req *csi.No
 		})
 	}
 
+	// No need to run lsvg/lslv for VolumeCondition when it is disabled.
+	if !s.volumeHealth {
+		return &csi.NodeGetVolumeStatsResponse{Usage: usage}, nil
+	}
+
 	lvr, err := s.k8sLVService.GetVolume(ctx, volumeID)
 	if err != nil {
 		return nil, err
@@ -556,7 +570,9 @@ func (s *nodeServerNoLocked) NodeGetCapabilities(_ context.Context, _ *csi.NodeG
 	capabilities := []csi.NodeServiceCapability_RPC_Type{
 		csi.NodeServiceCapability_RPC_GET_VOLUME_STATS,
 		csi.NodeServiceCapability_RPC_EXPAND_VOLUME,
-		csi.NodeServiceCapability_RPC_VOLUME_CONDITION,
+	}
+	if s.volumeHealth {
+		capabilities = append(capabilities, csi.NodeServiceCapability_RPC_VOLUME_CONDITION)
 	}
 	csiCaps := make([]*csi.NodeServiceCapability, len(capabilities))
 	for i, c := range capabilities {

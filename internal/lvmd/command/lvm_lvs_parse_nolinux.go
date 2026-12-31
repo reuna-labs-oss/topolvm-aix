@@ -116,3 +116,18 @@ func mibToLPs(sizeBytes, ppSizeMiB uint64) uint64 {
 	}
 	return (sizeBytes + ppBytes - 1) / ppBytes
 }
+
+// mklvPhysicalVolumes converts the physical-volumes of an lvcreate-option-class
+// to the PV names that mklv takes: "hdisk3", not "/dev/hdisk3". AIX has no PV
+// tags.
+func mklvPhysicalVolumes(physicalVolumes []string) ([]string, error) {
+	var names []string
+	for _, pv := range physicalVolumes {
+		name := strings.TrimPrefix(pv, "/dev/")
+		if name == "" || strings.ContainsAny(name, "@/") {
+			return nil, fmt.Errorf("invalid physical volume %q: AIX takes a name such as hdisk3 or /dev/hdisk3, and has no PV tags", pv)
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
