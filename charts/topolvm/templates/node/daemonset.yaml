@@ -67,6 +67,9 @@ spec:
             {{- if .Values.node.profiling.bindAddress }}
             - --profiling-bind-address={{ .Values.node.profiling.bindAddress }}
             {{- end }}
+            {{- if not .Values.node.volumeHealth }}
+            - --enable-volume-health=false
+            {{- end }}
           {{- with .Values.node.args }}
           args: {{ toYaml . | nindent 12 }}
           {{- end }}
@@ -145,6 +148,9 @@ spec:
             - --csi-address={{ .Values.node.kubeletWorkDirectory }}/plugins/{{ include "topolvm.pluginName" . }}/node/csi-topolvm.sock
             - --kubelet-registration-path={{ .Values.node.kubeletWorkDirectory }}/plugins/{{ include "topolvm.pluginName" . }}/node/csi-topolvm.sock
             - --http-endpoint=:9809
+          {{- with .Values.node.csiRegistrar.args }}
+          args: {{ toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - containerPort: 9809
               name: reg-healthz

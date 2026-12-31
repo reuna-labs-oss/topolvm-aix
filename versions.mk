@@ -1,6 +1,5 @@
 # https://github.com/docker/buildx/releases
 BUILDX_VERSION := 0.37.1
-# If you update the version, you also need to update getting-started.md.
 # https://github.com/cert-manager/cert-manager/releases
 CERT_MANAGER_VERSION := v1.17.4
 # https://github.com/helm/chart-testing/releases
@@ -26,7 +25,7 @@ GOLANGCI_LINT_VERSION := v2.13.2
 # https://github.com/norwoodj/helm-docs/releases
 HELM_DOCS_VERSION := 1.14.2
 # https://github.com/helm/helm/releases
-HELM_VERSION := 3.22.0
+HELM_VERSION := 4.3.3
 # kind node image version is related to kind version.
 # if you change kind version, also change kind node image version.
 # https://github.com/kubernetes-sigs/kind/releases
