@@ -33,10 +33,10 @@ import (
 
 // Names of AIX LVM commands.
 const (
-	cmdMklv    = "/usr/sbin/mklv"
+	cmdMklv     = "/usr/sbin/mklv"
 	cmdExtendlv = "/usr/sbin/extendlv"
-	cmdRmlv    = "/usr/sbin/rmlv"
-	cmdChlv    = "/usr/sbin/chlv"
+	cmdRmlv     = "/usr/sbin/rmlv"
+	cmdChlv     = "/usr/sbin/chlv"
 )
 
 // ErrNotFound is returned when a VG or LV is not found.

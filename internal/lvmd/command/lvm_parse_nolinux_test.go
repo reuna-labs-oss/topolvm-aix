@@ -161,7 +161,10 @@ func TestUIDToAIXName(t *testing.T) {
 // ── isTopoLVMVolume ───────────────────────────────────────────────────────────
 
 func TestIsTopoLVMVolume(t *testing.T) {
-	cases := []struct{ label string; want bool }{
+	cases := []struct {
+		label string
+		want  bool
+	}{
 		{"6ba7b810-9dad-11d1-80b4-00c04fd430c8", true},
 		{"6BA7B810-9DAD-11D1-80B4-00C04FD430C8", true}, // upper-case
 		{"hd4", false},
@@ -198,15 +201,15 @@ func TestNormaliseStripeSize(t *testing.T) {
 
 func TestMibToLPs(t *testing.T) {
 	cases := []struct {
-		sizeBytes  uint64
-		ppSizeMiB  uint64
-		wantLPs    uint64
+		sizeBytes uint64
+		ppSizeMiB uint64
+		wantLPs   uint64
 	}{
-		{64 * 1 << 20, 64, 1},              // exact one PP
-		{65 * 1 << 20, 64, 2},              // one byte over → round up
-		{128 * 1 << 20, 64, 2},             // exact two PPs
+		{64 * 1 << 20, 64, 1},  // exact one PP
+		{65 * 1 << 20, 64, 2},  // one byte over → round up
+		{128 * 1 << 20, 64, 2}, // exact two PPs
 		{0, 64, 0},
-		{1, 64, 1},                          // even 1 byte → 1 LP
+		{1, 64, 1}, // even 1 byte → 1 LP
 	}
 	for _, tc := range cases {
 		got := mibToLPs(tc.sizeBytes, tc.ppSizeMiB)

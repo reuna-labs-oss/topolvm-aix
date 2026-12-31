@@ -21,9 +21,9 @@ import (
 // DeviceSubtype values from the lslv DEVICESUBTYPE field (note 4.1).
 // (lv struct is in lvm_lv_types_aix.go — no build tag for cross-platform tests.)
 const (
-	DeviceSubtypeNone    = ""       // unknown / not reported
-	DeviceSubtypeWithLVCB = "DS_LV" // LVCB at first block of LV
-	DeviceSubtypeNoLVCB  = "DS_LVZ" // LVCB in VGDA; data starts at offset 0
+	DeviceSubtypeNone     = ""       // unknown / not reported
+	DeviceSubtypeWithLVCB = "DS_LV"  // LVCB at first block of LV
+	DeviceSubtypeNoLVCB   = "DS_LVZ" // LVCB in VGDA; data starts at offset 0
 )
 
 // getLVReport fetches LV(s) for a VG or a single "vg/lv" spec.

@@ -21,12 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strings"
-	"sync"
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/topolvm/topolvm"
 	"github.com/topolvm/topolvm/internal/driver/internal/k8s"
@@ -36,8 +30,14 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"strings"
+	"sync"
 )
 
 var nodeLogger = ctrl.Log.WithName("driver").WithName("node")
@@ -430,7 +430,7 @@ func (s *nodeServerNoLocked) NodeGetVolumeStats(ctx context.Context, req *csi.No
 		return nil, status.Errorf(codes.Internal, "stat on %s was failed: %v", volumePath, err)
 	}
 
-	if (st.Mode & unix.S_IFMT) == unix.S_IFBLK || (st.Mode&unix.S_IFMT) == unix.S_IFCHR {
+	if (st.Mode&unix.S_IFMT) == unix.S_IFBLK || (st.Mode&unix.S_IFMT) == unix.S_IFCHR {
 		// Raw device (block or character): report size via seek.
 		f, err := os.Open(volumePath)
 		if err != nil {
@@ -666,5 +666,3 @@ func getVolumeCondition(lv *proto.LogicalVolume) (*csi.VolumeCondition, error) {
 	}
 	return &vc, nil
 }
-
-

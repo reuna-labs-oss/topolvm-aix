@@ -15,8 +15,8 @@ import (
 )
 
 // runPlatformStartupChecks performs AIX-specific startup validation:
-//   1. Thin device classes are refused (no thin pools on AIX).
-//   2. Original volume groups are refused.
+//  1. Thin device classes are refused (no thin pools on AIX).
+//  2. Original volume groups are refused.
 func runPlatformStartupChecks(ctx context.Context, deviceClasses []*lvmdTypes.DeviceClass) error {
 	return lvmd.ValidateDeviceClassesAIX(ctx, deviceClasses)
 }
