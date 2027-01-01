@@ -1,6 +1,9 @@
 package driver
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestParseMountLines(t *testing.T) {
 	// Realistic AIX /usr/sbin/mount output.
@@ -107,5 +110,44 @@ func TestStanza(t *testing.T) {
 	// A prefix of the mount point is another mount point.
 	if got := removeStanza(added, target[:len(target)-1]); got != added {
 		t.Errorf("removeStanza of an unknown mount point: got %q", got)
+	}
+}
+
+func TestMountLookups(t *testing.T) {
+	mounts := parseMountLines(`
+  node       mounted        mounted over    vfs       date        options
+-------- ---------------  ---------------  ------ ------------ ---------------
+         /dev/hd4         /                jfs2   Jan 01 03:47 rw,log=/dev/hd8
+         /dev/tv00000001  /m/1             jfs2   Jan 01 03:47 rw,log=INLINE
+         /m/1             /pods/a          namefs Jan 01 03:47 rw
+         /m/1             /pods/b          namefs Jan 01 03:47 ro
+`)
+	for mountpoint, want := range map[string]string{"/m/1": "/dev/tv00000001", "/pods/b": "/m/1", "/pods": "", "/pods/c": ""} {
+		if got := mountSourceOf(mounts, mountpoint); got != want {
+			t.Errorf("mountSourceOf(%q) = %q, want %q", mountpoint, got, want)
+		}
+	}
+	for source, want := range map[string]string{"/dev/tv00000001": "/m/1", "/m/1": "/pods/a", "/pods/a": "", "/m": ""} {
+		if got := mountpointOf(mounts, source); got != want {
+			t.Errorf("mountpointOf(%q) = %q, want %q", source, got, want)
+		}
+	}
+}
+
+func TestBuildMountOptions(t *testing.T) {
+	for _, tc := range []struct {
+		readOnly       bool
+		flags          []string
+		volume, target []string
+	}{
+		{false, nil, []string{"rw", "log=INLINE"}, []string{"rw"}},
+		{true, nil, []string{"rw", "log=INLINE"}, []string{"ro"}},
+		{true, []string{"rw"}, []string{"rw", "log=INLINE"}, []string{"ro"}},
+		{false, []string{"ro", "nosuid", "noatime", "nodev"}, []string{"rw", "log=INLINE", "noatime"}, []string{"ro", "nosuid", "nodev"}},
+	} {
+		volume, target := buildMountOptions(tc.readOnly, tc.flags)
+		if !slices.Equal(volume, tc.volume) || !slices.Equal(target, tc.target) {
+			t.Errorf("buildMountOptions(%v, %q) = %q, %q, want %q, %q", tc.readOnly, tc.flags, volume, target, tc.volume, tc.target)
+		}
 	}
 }

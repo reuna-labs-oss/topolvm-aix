@@ -5,6 +5,8 @@
 // Differences from Linux:
 //
 //   - The only file system is JFS2, with its log inline.
+//   - AIX mounts a device only once. So the file system is mounted below
+//     volumeMountDir, and each target path is a namefs (bind) mount of that.
 //   - There is no k8s.io/mount-utils: the commands of AIX are run directly.
 //   - A raw block volume is a device node at the target path, because AIX
 //     cannot bind-mount a device.
@@ -188,30 +190,43 @@ func (s *nodeServerNoLocked) nodePublishFilesystemVolume(req *csi.NodePublishVol
 		}
 	}
 
-	source, err := findMountSource(targetPath)
+	mounts, err := listMounts()
 	if err != nil {
 		return status.Errorf(codes.Internal, "mount check failed: target=%s, error=%v", targetPath, err)
 	}
-	if source != "" && source != lv.GetPath() {
-		return status.Errorf(codes.Internal, "%s is already mounted at %s", source, targetPath)
-	}
-	if source == "" {
-		opts := buildMountOptions(req.GetReadonly(), mountOption.MountFlags)
-		if err := mountJFS2(lv.GetPath(), targetPath, opts); err != nil {
+	volumeOpts, targetOpts := buildMountOptions(req.GetReadonly(), mountOption.MountFlags)
+
+	volumeMount := mountpointOf(mounts, lv.GetPath())
+	if volumeMount == "" {
+		volumeMount = volumeMountPath(req.GetVolumeId())
+		// Only root may reach the file system past the options of the target path.
+		if err := os.MkdirAll(filepath.Dir(volumeMount), 0700); err != nil {
+			return status.Errorf(codes.Internal, "mkdir failed: %v", err)
+		}
+		if err := os.MkdirAll(volumeMount, 0755); err != nil {
+			return status.Errorf(codes.Internal, "mkdir failed: %v", err)
+		}
+		if err := mount("jfs2", lv.GetPath(), volumeMount, volumeOpts); err != nil {
 			return status.Errorf(codes.Internal, "mount failed: volume=%s, error=%v", req.GetVolumeId(), err)
 		}
-		if !req.GetReadonly() {
-			if err := os.Chmod(targetPath, 0777|os.ModeSetgid); err != nil {
-				return status.Errorf(codes.Internal, "chmod 2777 failed: target=%s, error=%v", targetPath, err)
-			}
-		}
+	}
+	if err := growJFS2(lv, volumeMount); err != nil {
+		return status.Errorf(codes.Internal, "failed to resize filesystem %s (mounted at: %s): %v", req.GetVolumeId(), volumeMount, err)
 	}
 
-	// A read-only file system cannot grow.
-	if !req.GetReadonly() {
-		if err := growJFS2(lv, targetPath); err != nil {
-			return status.Errorf(codes.Internal, "failed to resize filesystem %s (mounted at: %s): %v", req.GetVolumeId(), targetPath, err)
+	switch source := mountSourceOf(mounts, targetPath); source {
+	case volumeMount, lv.GetPath():
+	case "":
+		if !req.GetReadonly() {
+			if err := os.Chmod(volumeMount, 0777|os.ModeSetgid); err != nil {
+				return status.Errorf(codes.Internal, "chmod 2777 failed: volume=%s, error=%v", req.GetVolumeId(), err)
+			}
 		}
+		if err := mount("namefs", volumeMount, targetPath, targetOpts); err != nil {
+			return status.Errorf(codes.Internal, "mount failed: volume=%s, error=%v", req.GetVolumeId(), err)
+		}
+	default:
+		return status.Errorf(codes.Internal, "%s is already mounted at %s", source, targetPath)
 	}
 
 	nodeLogger.Info("NodePublishVolume(fs) succeeded",
@@ -238,20 +253,42 @@ func formatJFS2(dev string) error {
 	return err
 }
 
-func mountJFS2(dev, dir string, opts []string) error {
-	_, err := runCommand("/usr/sbin/mount", "-v", "jfs2", "-o", strings.Join(opts, ","), dev, dir)
+func mount(vfs, source, dir string, opts []string) error {
+	_, err := runCommand("/usr/sbin/mount", "-v", vfs, "-o", strings.Join(opts, ","), source, dir)
 	return err
 }
 
-// buildMountOptions assembles mount option strings.
-func buildMountOptions(readOnly bool, flags []string) []string {
-	var opts []string
-	if readOnly {
-		opts = append(opts, "ro")
+func unmount(dir string) error {
+	_, err := runCommand("/usr/sbin/umount", dir)
+	return err
+}
+
+// volumeMountDir has the mount points of the file systems of the volumes.
+const volumeMountDir = "/var/topolvm/mounts"
+
+func volumeMountPath(volumeID string) string {
+	return filepath.Join(volumeMountDir, filepath.Base(volumeID))
+}
+
+// unmountVolume unmounts the file system of a volume if no target path uses it.
+func unmountVolume(volumeID string) error {
+	mounts, err := listMounts()
+	if err != nil {
+		return err
 	}
-	opts = append(opts, "log=INLINE")
-	opts = append(opts, flags...)
-	return opts
+	dir := volumeMountPath(volumeID)
+	if mountSourceOf(mounts, dir) != "" {
+		if mountpointOf(mounts, dir) != "" {
+			return nil
+		}
+		if err := unmount(dir); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 const filesystemsFile = "/etc/filesystems"
@@ -405,6 +442,10 @@ func (s *nodeServerNoLocked) NodeUnpublishVolume(ctx context.Context, req *csi.N
 	info, err := os.Stat(targetPath)
 	if os.IsNotExist(err) {
 		_ = os.Remove(filepath.Join(topolvm.LegacyDeviceDirectory, volumeID))
+		// An earlier call may have failed after it removed the target path.
+		if err := unmountVolume(volumeID); err != nil {
+			return nil, status.Errorf(codes.Internal, "unmount failed for volume %s: %v", volumeID, err)
+		}
 		return &csi.NodeUnpublishVolumeResponse{}, nil
 	} else if err != nil {
 		return nil, status.Errorf(codes.Internal, "stat failed for %s: %v", targetPath, err)
@@ -412,17 +453,20 @@ func (s *nodeServerNoLocked) NodeUnpublishVolume(ctx context.Context, req *csi.N
 
 	if info.IsDir() {
 		// Nothing is mounted if NodePublishVolume failed.
-		source, err := findMountSource(targetPath)
+		mounts, err := listMounts()
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "mount check failed: target=%s, error=%v", targetPath, err)
 		}
-		if source != "" {
-			if _, err := runCommand("/usr/sbin/umount", targetPath); err != nil {
+		if mountSourceOf(mounts, targetPath) != "" {
+			if err := unmount(targetPath); err != nil {
 				return nil, status.Errorf(codes.Internal, "unmount failed for %s: %v", targetPath, err)
 			}
 		}
 		if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
 			return nil, status.Errorf(codes.Internal, "remove dir failed for %s: %v", targetPath, err)
+		}
+		if err := unmountVolume(volumeID); err != nil {
+			return nil, status.Errorf(codes.Internal, "unmount failed for volume %s: %v", volumeID, err)
 		}
 	} else {
 		// Raw device node: just remove the file.
@@ -556,16 +600,17 @@ func (s *nodeServerNoLocked) NodeExpandVolume(ctx context.Context, req *csi.Node
 		return nil, status.Errorf(codes.NotFound, "failed to find LV: %s", volumeID)
 	}
 
-	source, err := findMountSource(volumePath)
+	mounts, err := listMounts()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "mount check failed: target=%s, error=%v", volumePath, err)
 	}
-	if source != lv.GetPath() {
+	volumeMount := mountpointOf(mounts, lv.GetPath())
+	if source := mountSourceOf(mounts, volumePath); source == "" || (source != volumeMount && source != lv.GetPath()) {
 		return nil, status.Errorf(codes.Internal, "filesystem %s is not mounted at %s", volumeID, volumePath)
 	}
-	logger.Info("triggering filesystem resize", "device", source)
-	if err := growJFS2(lv, volumePath); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to resize filesystem %s (mounted at: %s): %v", volumeID, volumePath, err)
+	logger.Info("triggering filesystem resize", "device", lv.GetPath())
+	if err := growJFS2(lv, volumeMount); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to resize filesystem %s (mounted at: %s): %v", volumeID, volumeMount, err)
 	}
 
 	logger.Info("NodeExpandVolume(fs) succeeded")
@@ -635,20 +680,12 @@ func (s *nodeServerNoLocked) getLvFromContext(ctx context.Context, deviceClass, 
 	return s.findVolumeByID(listResp, volumeID), nil
 }
 
-// findMountSource returns the device that is mounted at mountpoint, or "" if
-// there is none.
-func findMountSource(mountpoint string) (string, error) {
+func listMounts() ([]mountEntry, error) {
 	out, err := runCommand("/usr/sbin/mount")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	source := ""
-	for _, entry := range parseMountLines(out) {
-		if entry.mountpoint == mountpoint {
-			source = entry.device
-		}
-	}
-	return source, nil
+	return parseMountLines(out), nil
 }
 
 // getVolumeCondition converts the LV attr string into a CSI VolumeCondition.

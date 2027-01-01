@@ -99,13 +99,12 @@ With a device-class that only the AIX nodes have, Pods with such volumes are sch
 - The logical volume is named `tv` and 8 hexadecimal digits. Its label (`lslv`) is the UID of the `LogicalVolume` resource. Do not change the label: TopoLVM finds the volume by it.
 - The size is rounded up to whole physical partitions.
 - A file system has an inline log and has no stanza in `/etc/filesystems`. While TopoLVM grows a file system there is one, because `chfs` needs it. AIX has no lock for that file, so do not edit it by hand at the same time.
+- AIX mounts a device only once. So the file system is mounted at `/var/topolvm/mounts/<UID>`, which only root can enter, and each Pod that uses the volume gets a namefs mount of that. It is unmounted with the last of them. `ro`, `nosuid` and `nodev` in the mount options apply to each Pod by itself; the other options are those of the first Pod.
 - A raw block volume is a character device node at the path that the kubelet asks for.
 
 ## What does not work
 
 - Snapshots, clones and thin volumes. AIX LVM has no counterpart.
 - Other file systems than JFS2.
-- Two Pods on the node using the same file system volume at the same time. AIX mounts a device only once, and the second Pod gets the error `Device busy`.
 - Read-only raw block volumes. A read-only device node does not restrict root.
-- Growing a file system that is mounted read-only. It grows when it is next published writable.
 - Shrinking.

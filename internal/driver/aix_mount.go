@@ -45,6 +45,50 @@ func parseMountLines(output string) []mountEntry {
 	return entries
 }
 
+// mountSourceOf returns the device or directory that is mounted at mountpoint,
+// or "" if there is none.
+func mountSourceOf(mounts []mountEntry, mountpoint string) string {
+	source := ""
+	for _, m := range mounts {
+		if m.mountpoint == mountpoint {
+			source = m.device
+		}
+	}
+	return source
+}
+
+// mountpointOf returns the first mount point of a device or directory, or "" if
+// it is not mounted.
+func mountpointOf(mounts []mountEntry, source string) string {
+	for _, m := range mounts {
+		if m.device == source {
+			return m.mountpoint
+		}
+	}
+	return ""
+}
+
+// buildMountOptions returns the options to mount the file system of a volume,
+// which all its target paths share, and the ones to mount it at a target path.
+func buildMountOptions(readOnly bool, flags []string) (volume, target []string) {
+	volume, target = []string{"rw", "log=INLINE"}, []string{"rw"}
+	if readOnly {
+		target = []string{"ro"}
+	}
+	for _, flag := range flags {
+		switch flag {
+		case "rw":
+		case "ro":
+			target[0] = "ro"
+		case "nosuid", "nodev":
+			target = append(target, flag)
+		default:
+			volume = append(volume, flag)
+		}
+	}
+	return volume, target
+}
+
 // addStanza returns the content of /etc/filesystems with a stanza for an
 // existing JFS2 file system that is not mounted at boot. It replaces one for
 // the same mount point.
