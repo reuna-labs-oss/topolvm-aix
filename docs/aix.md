@@ -36,7 +36,7 @@ $ cd node-driver-registrar && go build -mod=vendor ./cmd/csi-node-driver-registr
 
 ## Install
 
-First install the chart with the [values below](#chart-values), and make a kubeconfig for the node from its service account:
+First install the chart of this repository, `charts/topolvm`, with the [values below](#chart-values). The charts that TopoLVM released up to 17.4.0 do not fit: their `LogicalVolume` type lacks the selectable field `spec.nodeName`, and then `topolvm-node` only logs `field label not supported`. The released image 0.43.0 can stay. Then make a kubeconfig for the node from its service account:
 
 ```console
 $ SERVER=https://api-int.example.com:6443 hack/aix/node-kubeconfig.sh > kubeconfig
