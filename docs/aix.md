@@ -3,9 +3,8 @@
 `lvmd` and `topolvm-node` can run on an AIX node (ppc64) of a cluster whose control plane is Linux.
 The Helm chart installs everything else, but nothing on the AIX node: its images are only for Linux.
 
-This was tested on AIX 7.2 TL4 in a virtual machine, with both programs, a scalable and a big volume group and a stand-in for the Kubernetes API.
-A test in a real cluster has not been done yet.
-In particular, the kubelet does not find the plugin by itself: the plugin registration for AIX is worked on in another repository.
+This was tested on AIX 7.2 TL4 in a virtual machine that had joined a Kubernetes 1.36 cluster (kind), with the AIX kubelet of [kubernetes-aix](https://github.com/reuna-labs-oss/kubernetes-aix) and the installation below: provisioning, scheduling by capacity, use by Pods, online expansion, deletion, volume statistics, and reboots of the node.
+It has not been tested with OpenShift, AIX 7.3 or POWER hardware.
 
 ## Requirements
 
@@ -22,17 +21,30 @@ A big one (`mkvg -B`) works too.
 ## Build
 
 ```console
-$ CGO_ENABLED=0 GOOS=aix GOARCH=ppc64 go build ./cmd/hypertopolvm
+$ export CGO_ENABLED=0 GOOS=aix GOARCH=ppc64
+$ go build ./cmd/hypertopolvm
 ```
 
-Copy `hypertopolvm` to the AIX node. It contains both programs.
+`hypertopolvm` contains both programs.
 
-## Run lvmd
+The kubelet learns of TopoLVM from the `csi-node-driver-registrar`, which the images of TopoLVM contain for Linux. It builds for AIX without changes. Take the version in `versions.mk`:
 
-AIX has no `/run`, so the sockets need another directory. `/etc/topolvm/lvmd.yaml`:
+```console
+$ git clone --depth 1 --branch v2.18.0 https://github.com/kubernetes-csi/node-driver-registrar
+$ cd node-driver-registrar && go build -mod=vendor ./cmd/csi-node-driver-registrar
+```
+
+## Install
+
+First install the chart with the [values below](#chart-values), and make a kubeconfig for the node from its service account:
+
+```console
+$ SERVER=https://api-int.example.com:6443 hack/aix/node-kubeconfig.sh > kubeconfig
+```
+
+Write `lvmd.yaml`:
 
 ```yaml
-socket-name: /var/topolvm/lvmd.sock
 device-classes:
   - name: aix
     volume-group: myvg
@@ -40,10 +52,22 @@ device-classes:
     default: true
 ```
 
+Copy these two files, the two programs and `hack/aix/install-topolvm.sh` to the AIX node. There, as root, after the kubelet has joined the cluster:
+
 ```console
-# mkdir -p /var/topolvm
-# hypertopolvm lvmd --config /etc/topolvm/lvmd.yaml
+# ./install-topolvm.sh -b hypertopolvm -r csi-node-driver-registrar -k kubeconfig -c lvmd.yaml
 ```
+
+This makes the SRC subsystems `topolvm-node` (with `lvmd` in the same process) and `topolvm-registrar`, which start at boot. Their logs are `/var/log/topolvm-node.log` and `/var/log/topolvm-registrar.log`. `topolvm-node` serves its metrics on port 8080 of the node.
+
+Check that the driver is registered and the capacity is known, which takes up to a minute:
+
+```console
+$ kubectl get csinode <name of the node> -o jsonpath='{.spec.drivers[*].name}'
+$ kubectl get node <name of the node> -o yaml | grep capacity.topolvm.io
+```
+
+A capacity of 0 can mean that the volume group in `lvmd.yaml` does not exist.
 
 The [settings of lvmd](lvmd.md#config-file-format) mean on AIX:
 
@@ -53,18 +77,7 @@ The [settings of lvmd](lvmd.md#config-file-format) mean on AIX:
 - `type: thin` is refused.
 - `lvm-command-prefix` has no effect.
 
-## Run topolvm-node
-
-Start it after `lvmd`: it stops if it cannot connect. It needs a kubeconfig with the permissions of the service account of the chart's `topolvm-node`.
-
-```console
-# mkdir -p /var/lib/kubelet/plugins/topolvm.io/node
-# KUBECONFIG=/etc/topolvm/kubeconfig NODE_NAME=<name of the node> hypertopolvm topolvm-node \
-    --lvmd-socket /var/topolvm/lvmd.sock \
-    --csi-socket /var/lib/kubelet/plugins/topolvm.io/node/csi-topolvm.sock
-```
-
-Both programs run as root in the foreground.
+`lvmd` can also run by itself. AIX has no `/run`, so set its `socket-name` to, for example, `/var/topolvm/lvmd.sock`, and give `topolvm-node` the same path as `--lvmd-socket` instead of `--embed-lvmd`.
 
 ## Chart values
 
@@ -92,6 +105,8 @@ storageClasses:
         "topolvm.io/device-class": "aix"
 ```
 
+Without a volume group on the Linux nodes their Pods fail; choose another `nodeSelector` then.
+
 With a device-class that only the AIX nodes have, Pods with such volumes are scheduled only there.
 
 ## How volumes look on the node
@@ -100,7 +115,7 @@ With a device-class that only the AIX nodes have, Pods with such volumes are sch
 - The size is rounded up to whole physical partitions.
 - A file system has an inline log and has no stanza in `/etc/filesystems`. While TopoLVM grows a file system there is one, because `chfs` needs it. AIX has no lock for that file, so do not edit it by hand at the same time.
 - AIX mounts a device only once. So the file system is mounted at `/var/topolvm/mounts/<UID>`, which only root can enter, and each Pod that uses the volume gets a namefs mount of that. It is unmounted with the last of them. `ro`, `nosuid` and `nodev` in the mount options apply to each Pod by itself; the other options are those of the first Pod.
-- A raw block volume is a character device node at the path that the kubelet asks for.
+- A raw block volume is a character device node at the path that the kubelet asks for. But containerd on AIX has no devices for containers, and the admission policy of `aix-machine-config-operator` refuses Pods with `volumeDevices`. So only other runtimes could use it.
 
 ## What does not work
 
