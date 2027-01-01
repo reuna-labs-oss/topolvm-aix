@@ -1,126 +1,78 @@
 //go:build aix
 
-// lvm_lvs_aix.go – OS-command layer for LV operations on AIX.
-//
-// Pure parsing (parseLslvOutput, lvAttrForAIX, uidToAIXName, etc.) lives in
-// lvm_lvs_parse_aix.go (no build tag) so it can be unit-tested everywhere.
-//
-// See design notes 3.1–3.7 for the name-length, label, and safety constraints.
-
 package command
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
+
+	"golang.org/x/sys/unix"
 )
 
-// DeviceSubtype values from the lslv DEVICESUBTYPE field (note 4.1).
-// (lv struct is in lvm_lv_types_aix.go — no build tag for cross-platform tests.)
-const (
-	DeviceSubtypeNone     = ""       // unknown / not reported
-	DeviceSubtypeWithLVCB = "DS_LV"  // LVCB at first block of LV
-	DeviceSubtypeNoLVCB   = "DS_LVZ" // LVCB in VGDA; data starts at offset 0
-)
+// deviceSubtypeNoLVCB is the DEVICESUBTYPE in lslv of an LV whose control block
+// (LVCB) is only in the VGDA, so that the data of the LV starts at offset 0.
+// lslv prints no DEVICESUBTYPE for an LV that has the LVCB in its first block.
+const deviceSubtypeNoLVCB = "DS_LVZ"
 
-// getLVReport fetches LV(s) for a VG or a single "vg/lv" spec.
-func getLVReport(ctx context.Context, lvSpec string) (map[string]lv, error) {
-	var vgName, lvName string
-	if idx := findSlash(lvSpec); idx >= 0 {
-		vgName = lvSpec[:idx]
-		lvName = lvSpec[idx+1:]
-	} else {
-		vgName = lvSpec
+// lv holds the state of one AIX logical volume.
+type lv struct {
+	lslvInfo
+	major uint32
+	minor uint32
+}
+
+func (l *lv) path() string { return "/dev/" + l.name }
+
+// fetchAllLVsForVG runs `lsvg -l <vg>` and lslv for every LV. There is no
+// command that prints the labels of all LVs.
+func fetchAllLVsForVG(ctx context.Context, vgName string) ([]lv, error) {
+	out, err := runLsvg(ctx, "-l", vgName)
+	if err != nil {
+		return nil, err
+	}
+	names, err := parseLsvgL(out)
+	if err != nil {
+		return nil, err
 	}
 
-	if lvName != "" {
-		result, err := fetchOneLV(ctx, vgName, lvName)
+	lvs := make([]lv, 0, len(names))
+	for _, name := range names {
+		l, err := fetchOneLV(ctx, vgName, name)
+		if errors.Is(err, ErrNotFound) {
+			// It was removed after lsvg.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		return map[string]lv{result.name: result}, nil
+		lvs = append(lvs, l)
 	}
-
-	return fetchAllLVsForVG(ctx, vgName)
+	return lvs, nil
 }
 
-func findSlash(s string) int {
-	for i, c := range s {
-		if c == '/' {
-			return i
-		}
-	}
-	return -1
-}
-
-// fetchAllLVsForVG uses `lsvg -l <vg>` + individual lslv calls.
-func fetchAllLVsForVG(ctx context.Context, vgName string) (map[string]lv, error) {
-	out, err := runAIXCommand(ctx, "/usr/sbin/lsvg", "-l", vgName)
-	if err != nil {
-		if IsLVMNotFound(err) {
-			return nil, errors.Join(ErrNotFound, err)
-		}
-		return nil, fmt.Errorf("lsvg -l %s: %w", vgName, err)
-	}
-
-	names, err := parseLsvgL(out)
-	if err != nil {
-		return nil, fmt.Errorf("parse lsvg -l %s: %w", vgName, err)
-	}
-	if len(names) == 0 {
-		return nil, ErrNotFound
-	}
-
-	result := make(map[string]lv, len(names))
-	for _, name := range names {
-		l, err := fetchOneLV(ctx, vgName, name)
-		if err != nil {
-			// Skip LVs we can't inspect (e.g. boot LV, paging LV).
-			continue
-		}
-		result[l.name] = l
-	}
-	return result, nil
-}
-
-// fetchOneLV runs `lslv <lv>` and returns the parsed struct.
+// fetchOneLV runs `lslv <lv>`. lvName is the AIX name: lslv does not take labels.
 func fetchOneLV(ctx context.Context, vgName, lvName string) (lv, error) {
-	out, err := runAIXCommand(ctx, "/usr/sbin/lslv", lvName)
+	out, err := runAIXCommand(ctx, cmdLslv, lvName)
 	if err != nil {
 		if IsLVMNotFound(err) {
 			return lv{}, errors.Join(ErrNotFound, err)
 		}
-		return lv{}, fmt.Errorf("lslv %s: %w", lvName, err)
+		return lv{}, err
 	}
-
-	l, err := parseLslvOutput(vgName, out)
+	info, err := parseLslvOutput(out)
 	if err != nil {
-		return lv{}, fmt.Errorf("parse lslv %s: %w", lvName, err)
+		return lv{}, fmt.Errorf("logical volume %q: %w", lvName, err)
+	}
+	if info.vgName != vgName {
+		return lv{}, fmt.Errorf("%w: logical volume %q is in volume group %q, not %q", ErrNotFound, lvName, info.vgName, vgName)
 	}
 
-	// Populate major/minor via os.Stat.
-	if fi, err2 := os.Stat(l.path); err2 == nil {
-		l.major, l.minor = devNumFromFileInfo(fi)
+	l := lv{lslvInfo: info}
+	var st unix.Stat_t
+	if err := unix.Stat(l.path(), &st); err != nil {
+		return lv{}, fmt.Errorf("stat %s: %w", l.path(), err)
 	}
+	l.major, l.minor = unix.Major(st.Rdev), unix.Minor(st.Rdev)
 	return l, nil
-}
-
-// devNumFromFileInfo extracts major and minor numbers from os.FileInfo.
-// Returns (0, 0) when unavailable (best-effort).
-func devNumFromFileInfo(_ os.FileInfo) (uint64, uint64) {
-	// On AIX ppc64 go, os.FileInfo.Sys() is *syscall.Stat_t.
-	// The major/minor are only needed for the CSI DevMajor/DevMinor fields
-	// which are informational.  Leave as 0 when we can't extract them without
-	// a CGO dependency.
-	return 0, 0
-}
-
-// randomHex returns 2n hex characters of randomness.
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	_, _ = rand.Read(buf)
-	return hex.EncodeToString(buf)
 }

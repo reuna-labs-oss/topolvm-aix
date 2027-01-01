@@ -35,6 +35,15 @@ func AsLVMError(err error) (LVMError, bool) {
 	return lvmErr, ok
 }
 
+// LVMError is an error that wraps the original error and the stderr output of the lvm command if found.
+// It also provides an exit code if present that can be used to determine the type of error from LVM.
+// Regular inaccessible errors will have an exit code of 5.
+type LVMError interface {
+	error
+	ExitCode() int
+	Unwrap() error
+}
+
 type lvmErr struct {
 	err    error
 	stderr []byte
