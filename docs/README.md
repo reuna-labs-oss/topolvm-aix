@@ -9,6 +9,7 @@
 
 - [Advanced Setup](advanced-setup.md)
 - [Node Maintenance](node-maintenance.md)
+- [AIX Nodes](aix.md)
 - [Uninstall TopoLVM](uninstall.md)
 - [Monitoring with Prometheus](prometheus.md)
 

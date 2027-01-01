@@ -1,64 +1,55 @@
 //go:build aix
 
-// lvm_vgs_aix.go – OS-command layer for VG operations on AIX.
-//
-// Pure parsing helpers (parseLsvgOutput, extractKVPairs, parseLsvgL, etc.)
-// live in lvm_vgs_parse_aix.go (no build tag) so they can be unit-tested on
-// any platform.
-
 package command
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
 )
 
-// vg mirrors the Linux struct; only fields used by the rest of lvmd are kept.
-type vg struct {
-	name string
-	uuid string // not exposed by lsvg; left empty on AIX
-	size uint64 // bytes (PP_SIZE × TOTAL PPs)
-	free uint64 // bytes (PP_SIZE × FREE PPs)
+// getVGReport fetches a single VG's info using `lsvg <name>`.
+func getVGReport(ctx context.Context, name string) (lsvgInfo, error) {
+	out, err := runLsvg(ctx, name)
+	if err != nil {
+		return lsvgInfo{}, err
+	}
+	info, err := parseLsvgOutput(out)
+	if err != nil {
+		return lsvgInfo{}, fmt.Errorf("volume group %q: %w", name, err)
+	}
+	if info.name != name {
+		return lsvgInfo{}, fmt.Errorf("lsvg %s printed volume group %q", name, info.name)
+	}
+	return info, nil
 }
 
-// getVGReport fetches a single VG's info using `lsvg <name>`.
-func getVGReport(ctx context.Context, name string) (vg, error) {
-	out, err := runAIXCommand(ctx, "/usr/sbin/lsvg", name)
+// CheckVolumeGroupType returns an error if the named VG is an original VG, or
+// if its type cannot be determined.
+func CheckVolumeGroupType(ctx context.Context, name string) error {
+	out, err := runLsvg(ctx, name)
 	if err != nil {
-		if IsLVMNotFound(err) {
-			return vg{}, errors.Join(ErrNotFound, err)
-		}
-		return vg{}, err
+		return err
 	}
+	return checkLsvgType(out)
+}
 
-	vgName, total, free, err := parseLsvgOutput(out)
-	if err != nil {
-		return vg{}, fmt.Errorf("getVGReport %q: %w", name, err)
+// runLsvg runs lsvg with args and joins ErrNotFound to the error if the VG does
+// not exist.
+func runLsvg(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := runAIXCommand(ctx, cmdLsvg, args...)
+	if IsLVMNotFound(err) {
+		return nil, errors.Join(ErrNotFound, err)
 	}
-	if vgName != name {
-		return vg{}, fmt.Errorf("getVGReport: got VG %q, expected %q", vgName, name)
-	}
-
-	return vg{name: vgName, size: total, free: free}, nil
+	return out, err
 }
 
 // listOnlineVGNames returns the names of all online VGs via `lsvg -o`.
 func listOnlineVGNames(ctx context.Context) ([]string, error) {
-	out, err := runAIXCommand(ctx, "/usr/sbin/lsvg", "-o")
+	out, err := runLsvg(ctx, "-o")
 	if err != nil {
-		return nil, fmt.Errorf("lsvg -o: %w", err)
+		return nil, err
 	}
-	var names []string
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		name := strings.TrimSpace(sc.Text())
-		if name != "" {
-			names = append(names, name)
-		}
-	}
-	return names, sc.Err()
+	return strings.Fields(string(out)), nil
 }
