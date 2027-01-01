@@ -1,9 +1,3 @@
-//go:build aix
-
-// node_mount_parse_aix_test.go – unit tests for AIX mount output parsing.
-//
-// Tagged !linux (runs on macOS and AIX where the parse files are also built).
-
 package driver
 
 import "testing"
@@ -66,5 +60,52 @@ func TestParseMountLines_LocalOnly(t *testing.T) {
 	}
 	if entries[0].device != "/dev/hd4" {
 		t.Errorf("device[0]=%q, want /dev/hd4", entries[0].device)
+	}
+}
+
+func TestStanza(t *testing.T) {
+	const (
+		target = "/var/lib/kubelet/pods/1/volumes/kubernetes.io~csi/pvc-1/mount"
+		before = `* comment
+
+/:
+	dev		= /dev/hd4
+	vfs		= jfs2
+	mount		= automatic
+
+/opt:
+	dev		= /dev/hd10opt
+	vfs		= jfs2
+`
+	)
+
+	added := addStanza(before, target, "/dev/tv00000001")
+	want := before + `
+` + target + `:
+	dev		= /dev/tv00000001
+	vfs		= jfs2
+	log		= INLINE
+	mount		= false
+	account		= false
+`
+	if added != want {
+		t.Errorf("addStanza: got %q, want %q", added, want)
+	}
+	// A stanza that was left behind is replaced.
+	if got := addStanza(added, target, "/dev/tv00000001"); got != want {
+		t.Errorf("second addStanza: got %q, want %q", got, want)
+	}
+	if got := removeStanza(added, target); got != before {
+		t.Errorf("removeStanza: got %q, want %q", got, before)
+	}
+
+	// Later stanzas stay.
+	const after = "\n/data:\n\tdev\t\t= /dev/fslv00\n"
+	if got := removeStanza(added+after, target); got != before+after {
+		t.Errorf("removeStanza in the middle: got %q, want %q", got, before+after)
+	}
+	// A prefix of the mount point is another mount point.
+	if got := removeStanza(added, target[:len(target)-1]); got != added {
+		t.Errorf("removeStanza of an unknown mount point: got %q", got)
 	}
 }
