@@ -252,6 +252,9 @@ func (m *metricsExporter) updateNode(ctx context.Context, wc proto.VGService_Wat
 
 		controllerutil.AddFinalizer(nodeMetadata2, topolvm.GetNodeFinalizer())
 
+		if nodeMetadata2.Annotations == nil {
+			nodeMetadata2.Annotations = make(map[string]string)
+		}
 		nodeMetadata2.Annotations[topolvm.GetCapacityKeyPrefix()+topolvm.DefaultDeviceClassAnnotationName] = strconv.FormatUint(res.FreeBytes, 10)
 		for _, item := range res.Items {
 			var freeSize uint64
