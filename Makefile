@@ -168,6 +168,19 @@ groupname-test: ## Run unit tests that depends on the groupname.
 	GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn TEST_LEGACY=true go test -count=1 -race -v --timeout=60s ./internal/client/*
 	TEST_LEGACY=true go test -count=1 -race -v --timeout=60s ./constants*.go
 
+# ginkgo does not build on AIX, so the packages that test with it are left out.
+AIX_TEST_PACKAGES := ./internal/driver ./internal/filesystem ./internal/lvmd ./internal/lvmd/command
+
+.PHONY: check-aix
+check-aix: export GOOS=aix
+check-aix: export GOARCH=ppc64
+check-aix: export CGO_ENABLED=0
+check-aix: ## Cross-build and vet TopoLVM for AIX, and compile its tests.
+	mkdir -p build/aix
+	go vet ./cmd/hypertopolvm ./cmd/lvmd/... ./cmd/topolvm-node/... $(AIX_TEST_PACKAGES)
+	go build -o build/aix/ -ldflags "-w -s -X github.com/topolvm/topolvm.Version=$(TOPOLVM_VERSION)" ./cmd/hypertopolvm
+	go test -c -o build/aix/ $(AIX_TEST_PACKAGES)
+
 .PHONY: clean
 clean: ## Clean built files on the working directory.
 	rm -rf build/
